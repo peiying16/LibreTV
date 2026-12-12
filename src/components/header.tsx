@@ -104,6 +104,9 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
 
           {/* 桌面 / 平板：完整导航 */}
           <nav className="hidden sm:flex items-center gap-1 ml-auto">
+            <HeaderLink href="/library" active={pathname.startsWith('/library')}>
+              收藏
+            </HeaderLink>
             <HeaderLink href="/live" active={pathname === '/live'}>
               直播
             </HeaderLink>
@@ -152,6 +155,9 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
           >
             {/* 直播页顶栏有搜索框（<sm 隐藏）：这里补一个入口，进了直播页再搜频道 */}
             <div className="grid grid-cols-2 gap-1.5">
+              <MenuRow href="/library" active={pathname.startsWith('/library')} icon="check" onNavigate={closeMenu}>
+                收藏
+              </MenuRow>
               <MenuRow href="/live" active={pathname === '/live'} icon="bolt" onNavigate={closeMenu}>
                 直播
               </MenuRow>

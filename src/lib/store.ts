@@ -1022,7 +1022,7 @@ export function resolveSource(
   fallback?: { url?: string; detail?: string; name?: string }
 ): SourceConfig | undefined {
   const found = store.customAPIs.find((a) => a.key === key) ?? store.envSources.find((a) => a.key === key);
-  if (found) return found;
+  if (found && (!fallback?.url || found.url.replace(/\/+$/, '') === fallback.url.replace(/\/+$/, ''))) return found;
   if (fallback?.url) {
     return {
       key,

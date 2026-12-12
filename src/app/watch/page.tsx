@@ -32,14 +32,9 @@ import { Icon } from '@/components/icon';
 import { useAuth } from '@/components/auth';
 import { resolveSource, useAppStore } from '@/lib/store';
 import { qualityKey } from '@/lib/quality';
-import {
-  clearProgress,
-  progressKeyOf,
-  saveProgress,
-  updateHistoryProgress,
-  upsertHistory,
-  db,
-} from '@/lib/db';
+import { readSharedProgress, saveSharedProgress, upsertHistory } from '@/lib/shared-history';
+import { FavoriteButton } from '@/components/favorite-button';
+import { useVodPlaybackStream, useWatchLibrary } from '@/lib/watch-library';
 import { cn, formatTime } from '@/lib/utils';
 
 /**
@@ -110,15 +105,20 @@ function WatchContent() {
     detail: searchParams.get('detail') || undefined,
   });
 
+  const watchLib = useWatchLibrary(verified, source, vodId);
+
   // 详情查询：无 id（纯直连链接分享）时跳过
   const detailQuery = useQuery({
     queryKey: ['detail', sourceKey, vodId, source?.url],
     queryFn: ({ signal }) => api.detail(vodId, source!, signal),
-    enabled: Boolean(source && vodId && verified),
+    enabled: watchLib.detailEnabled,
     staleTime: 5 * 60_000,
   });
 
-  const episodes = useMemo(() => detailQuery.data?.episodes ?? [], [detailQuery.data]);
+  const episodes = useMemo(
+    () => watchLib.savedEpisodes ?? detailQuery.data?.episodes ?? [],
+    [watchLib.savedEpisodes, detailQuery.data]
+  );
   const videoTitle = titleParam || detailQuery.data?.videoInfo?.title || '未知视频';
 
   // 当前播放地址：优先取剧集列表中的当前集，其次直连 URL 参数
@@ -129,6 +129,8 @@ function WatchContent() {
     }
     return directUrl;
   }, [episodes, indexParam, directUrl]);
+
+  const stream = useVodPlaybackStream(verified, currentUrl);
 
   const currentIndex = useMemo(() => {
     if (episodes.length > 0) return Math.min(Math.max(indexParam, 0), episodes.length - 1);
@@ -161,14 +163,14 @@ function WatchContent() {
     [router, searchParams, episodes, directUrl]
   );
 
-  // 进度恢复优先级：URL position 参数 > IndexedDB 记录
+  // 进度恢复优先级：URL position 参数 > 服务器共享进度
   const getRestorePosition = useCallback(async () => {
     const urlPos = parseInt(searchParams.get('position') || '0', 10) || 0;
     if (urlPos > 0) return urlPos;
     if (!vodId) return 0;
-    const entry = await db.progress.get(progressKeyOf(sourceKey, vodId, currentIndex));
+    const entry = source?.url ? await readSharedProgress(source.url, vodId, currentIndex) : null;
     return entry?.position ?? 0;
-  }, [searchParams, sourceKey, vodId, currentIndex]);
+  }, [searchParams, source?.url, vodId, currentIndex]);
 
   // 写入观看历史（进入页面即记录，进度后续增量更新）
   useEffect(() => {
@@ -194,12 +196,11 @@ function WatchContent() {
   // 播放中与暂停时的进度落盘逻辑一致，共用同一回调
   const handleProgress = useCallback(
     (position: number, duration: number) => {
-      if (vodId) {
-        saveProgress(sourceKey, vodId, currentIndex, position, duration).catch(() => {});
-        updateHistoryProgress(sourceKey, vodId || currentUrl, position, duration).catch(() => {});
+      if (vodId && source?.url) {
+        saveSharedProgress(source.url, vodId, currentIndex, position, duration).catch(() => {});
       }
     },
-    [sourceKey, vodId, currentIndex, currentUrl]
+    [source?.url, vodId, currentIndex]
   );
 
   // 自动连播的 800ms 延迟切集要在卸载时取消，避免离开页面后跳转
@@ -209,11 +210,11 @@ function WatchContent() {
   }, []);
 
   const handleEnded = useCallback(() => {
-    if (vodId) clearProgress(sourceKey, vodId, currentIndex).catch(() => {});
+    if (vodId && source?.url) saveSharedProgress(source.url, vodId, currentIndex, 0, 1, true).catch(() => {});
     if (store.autoplayNext && currentIndex < episodes.length - 1) {
       autoNextTimer.current = setTimeout(() => goEpisode(currentIndex + 1), 800);
     }
-  }, [store.autoplayNext, currentIndex, episodes.length, goEpisode, sourceKey, vodId]);
+  }, [store.autoplayNext, currentIndex, episodes.length, goEpisode, source?.url, vodId]);
 
   // 快捷键（Shift+I/O/S/E）记录片段：校验后写入
   const handleRecordSegment = useCallback(
@@ -271,6 +272,8 @@ function WatchContent() {
     );
   }
 
+  if (watchLib.isLoading) return <main className="p-6">正在检查资料库…</main>;
+
   if (!source) {
     return (
       <div className="min-h-screen flex items-center justify-center px-4">
@@ -299,6 +302,14 @@ function WatchContent() {
             </p>
           </div>
           <div className="ml-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <FavoriteButton
+              showLibraryLink
+              item={watchLib.favorite}
+              source={source}
+              vodId={vodId}
+              title={videoTitle}
+              cover={detailQuery.data?.videoInfo?.cover}
+            />
             <button
               className="btn-ghost btn-sm"
               onClick={() => {
@@ -329,9 +340,9 @@ function WatchContent() {
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_300px] gap-4">
           <div>
             <div ref={playerFrameRef} className="aspect-video bg-black rounded-lg overflow-hidden">
-              {currentUrl ? (
+              {stream.data ? (
                 <PlayerShell
-                  url={currentUrl}
+                  url={stream.data}
                   title={videoTitle}
                   adFilter={store.adFilter}
                   autoplayNext={store.autoplayNext}
@@ -344,8 +355,6 @@ function WatchContent() {
                   onPlayerApi={(api) => { playerApiRef.current = api; }}
                   onRecordSegment={handleRecordSegment}
                   episodeKey={`${sourceKey}:${vodId}:${currentIndex}`}
-                  nextUrl={currentIndex + 1 < episodes.length ? episodes[currentIndex + 1] : undefined}
-                  nextEpisodeKey={currentIndex + 1 < episodes.length ? `${sourceKey}:${vodId}:${currentIndex + 1}` : undefined}
                   getRestorePosition={getRestorePosition}
                   onTimeUpdate={handleProgress}
                   onPause={handleProgress}
@@ -364,11 +373,11 @@ function WatchContent() {
                 />
               ) : (
                 <div className="w-full h-full flex items-center justify-center">
-                  {detailQuery.isLoading ? (
+                  {detailQuery.isLoading || stream.isFetching ? (
                     <Spinner size="lg" />
                   ) : (
                     <p className="text-faint text-sm">
-                      {detailQuery.isError ? '视频加载失败，请尝试其他资源' : '无可用播放地址'}
+                      {stream.error?.message || (detailQuery.isError ? '视频加载失败，请尝试其他资源' : '无可用播放地址')}
                     </p>
                   )}
                 </div>
