@@ -7,15 +7,14 @@ description: Keep custom LibreTV changes isolated in dedicated files so upstream
 
 本仓库是 `LibreSpark/LibreTV`（`upstream`）的长期派生分支，所有新功能与改动必须遵循「自定义文件优先、上游最小接入」原则，以保证未来执行 `git fetch upstream && git rebase upstream/main` 时尽量零冲突。
 
-## 1. 优先写在我方独立文件中
+## 1. 用 Git 识别我方独立文件，优先写在我方文件中
 
-新增或修改自定义逻辑时，优先放在我方专属文件或新建独立模块中：
+不要硬编码文件清单，修改前先通过 Git 确认文件归属：
 
-- **后端与资料库**：`backend/*`、`src/app/api/library/*`、`src/app/library/*`、`src/server/library/*`、`src/server/worker.ts`
-- **前端资料库与共享历史**：`src/lib/watch-library.ts`、`src/lib/shared-history.ts`、`src/lib/library-client.ts`、`src/lib/library-types.ts`、`src/components/favorite-button.tsx`
-- **AirPlay / 原生 HLS / 投屏签名**：`src/lib/native-hls.ts`、`src/lib/playback-auth.ts`、`src/components/native-player-shell.tsx`、`src/app/api/playback/route.ts`
-- **HLS 异域广告过滤**：`src/lib/m3u8-foreign-ad.ts`
-- **文档与容器覆盖**：`docs/server-library.md`、`docker-compose.override.yml`、`Makefile`
+- 列出本派生分支相对于上游新增的全部独立文件：`git diff --name-only --diff-filter=A upstream/main`
+- 查询指定文件的创建提交与作者：`git log --diff-filter=A --format="%h %an %ad %s" -- <path>`（或用 `git ls-tree upstream/main -- <path>` 判断是否源自上游）
+
+新增或修改自定义逻辑时，先通过上述 Git 命令确认文件归属，优先修改我方新增的独立文件或新建独立模块，不要把自定义逻辑堆进上游文件。
 
 ## 2. 禁止直接修改的上游隔离文件
 
@@ -33,7 +32,7 @@ description: Keep custom LibreTV changes isolated in dedicated files so upstream
 
 1. **逻辑外置**：业务实现全部写在我方独立文件中，上游文件只保留 1–5 行的最小导入与函数/Hook 调用。
 2. **禁止顺手重排**：严禁顺带格式化、重命名、调整空行或删改无关的上游代码与注释。
-3. **测试分离**：不要往上游测试文件追加用例，为新模块建独立的 `*.test.ts`（如 `m3u8-foreign-ad.test.ts`、`playback.test.ts`）。
+3. **测试分离**：不要往上游测试文件追加用例，为新模块建独立的 `*.test.ts`（如 `playback.test.ts`）。
 
 ## 4. Git 提交规范
 
