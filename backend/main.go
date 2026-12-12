@@ -106,7 +106,23 @@ func (s *service) fetch(ctx context.Context, raw, method, rng string) (*http.Res
 	if err != nil || rng != "" || res.StatusCode != http.StatusPartialContent {
 		return res, err
 	}
-	if err = acceptFullRange(res); err != nil {
+	var next func(context.Context, int64) (*http.Response, error)
+	if method == http.MethodGet {
+		target := raw
+		if res.Request != nil && res.Request.URL != nil {
+			target = res.Request.URL.String()
+		}
+		next = func(c context.Context, offset int64) (*http.Response, error) {
+			r, err := http.NewRequestWithContext(c, http.MethodGet, target, nil)
+			if err != nil {
+				return nil, err
+			}
+			r.Header.Set("User-Agent", "Mozilla/5.0 LibreTV")
+			r.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+			return s.client.Do(r)
+		}
+	}
+	if err = completePartialRange(ctx, res, next); err != nil {
 		res.Body.Close()
 		return nil, err
 	}

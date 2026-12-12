@@ -108,6 +108,7 @@ func (s *service) worker(ctx context.Context) {
 					if errors.Is(err, errNoSpace) {
 						s.db.Exec("update episodes set status='paused',attempts=0,retry_at=?,error='磁盘空间不足' where id=? and generation=? and status='downloading'", now()+60000, j.id, j.gen)
 					} else if err != nil {
+						log.Printf("download failed item=%s ep=%s url=%s: %v", j.item, j.id, j.root, err)
 						s.db.Exec("update episodes set status='error',retry_at=?,error='下载失败，稍后重试' where id=? and generation=? and status='downloading'", now()+60000, j.id, j.gen)
 					} else {
 						s.db.Exec("update episodes set status='ready',entry=? where id=? and generation=? and status='downloading'", assetName(j.root), j.id, j.gen)
