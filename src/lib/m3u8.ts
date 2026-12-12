@@ -6,6 +6,8 @@
  * 从根本上修复旧版「重写分片丢失鉴权参数导致 401」的问题。
  */
 
+import { stripForeignAdGroups, stripTrailingDisc } from './m3u8-foreign-ad';
+
 /** 点播代理地址（查询串形式，路径形式会被 EdgeOne 等网关的 URL 归一化破坏，见 proxy-handlers.ts） */
 export const PROXY_BASE = '/api/proxy?url=';
 /** 直播流代理地址（查询串形式） */
@@ -223,7 +225,7 @@ function stripMarkedAdGroups(m3u8Content: string): string {
 const INTERSTITIAL_MAX_SECONDS = 30;
 const INTERSTITIAL_NEIGHBOR_MIN_SECONDS = 120;
 
-interface AdGroupScan {
+export interface AdGroupScan {
   /** 组内容行区间 [start, end)，不含组前的 DISCONTINUITY 行 */
   start: number;
   end: number;
@@ -234,7 +236,7 @@ interface AdGroupScan {
 }
 
 /** 按 DISCONTINUITY 把播放列表切成组：组 k（k≥1）前的边界行是 discIdx[k-1] */
-function scanGroups(lines: string[], isDisc: (l: string) => boolean, isSegment: (l: string) => boolean): AdGroupScan[] {
+export function scanGroups(lines: string[], isDisc: (l: string) => boolean, isSegment: (l: string) => boolean): AdGroupScan[] {
   const discIdx: number[] = [];
   for (let i = 0; i < lines.length; i++) if (isDisc(lines[i])) discIdx.push(i);
 
@@ -313,5 +315,7 @@ function stripLeadingDisc(content: string): string {
  */
 export function stripAdGroups(m3u8Content: string): string {
   if (!m3u8Content) return '';
-  return stripLeadingDisc(stripLeadAdGroup(stripInterstitialAdGroups(stripMarkedAdGroups(m3u8Content))));
+  return stripTrailingDisc(
+    stripLeadingDisc(stripLeadAdGroup(stripInterstitialAdGroups(stripForeignAdGroups(stripMarkedAdGroups(m3u8Content)))))
+  );
 }
