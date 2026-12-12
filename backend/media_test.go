@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -195,5 +196,139 @@ func TestEncryptedByteRange(t *testing.T) {
 	b, e := io.ReadAll(res.Body)
 	if e != nil || !bytes.Equal(b, plain) {
 		t.Fatal("wrong plaintext", e)
+	}
+}
+
+func TestFilterAdsOnceOnFetchAndArchive(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite3", filepath.Join(dir, "test.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec(schema); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var requested []string
+	playlistWithAd := strings.Join([]string{
+		"#EXTM3U",
+		"#EXT-X-TARGETDURATION:10",
+		"#EXT-X-DISCONTINUITY",
+		"#EXTINF:5,",
+		"adjump/ad.ts",
+		"#EXT-X-DISCONTINUITY",
+		"#EXTINF:10,",
+		"seg1.ts",
+		"#EXTINF:10,",
+		"seg2.ts",
+		"#EXT-X-ENDLIST",
+	}, "\n")
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requested = append(requested, r.URL.Path)
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/index.m3u8":
+			fmt.Fprint(w, playlistWithAd)
+		case "/seg1.ts", "/seg2.ts":
+			fmt.Fprint(w, "movie segment")
+		case "/adjump/ad.ts":
+			fmt.Fprint(w, "ad segment")
+		case "/catalog":
+			json.NewEncoder(w).Encode(map[string]any{"list": []any{map[string]string{"vod_play_url": "01$http://" + r.Host + "/index.m3u8"}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer origin.Close()
+
+	s := service{db: db, media: filepath.Join(dir, "media"), client: origin.Client(), secret: []byte("test"), cancel: map[string]context.CancelFunc{}}
+	routes := s.routes()
+	req := func(method, path, body string, auth bool) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		if auth {
+			exp := fmt.Sprint(now() + 60000)
+			r.AddCookie(&http.Cookie{Name: "ltv_session", Value: exp + "." + s.mac(exp)})
+		}
+		w := httptest.NewRecorder()
+		routes.ServeHTTP(w, r)
+		return w
+	}
+
+	root := origin.URL + "/index.m3u8"
+	var session map[string]string
+	openRes := req("POST", "/api/vod/open", fmt.Sprintf(`{"url":%q}`, root), true)
+	if openRes.Code != 200 {
+		t.Fatalf("open status %d: %s", openRes.Code, openRes.Body.String())
+	}
+	json.Unmarshal(openRes.Body.Bytes(), &session)
+
+	// 1. 在线回源：拉取 m3u8 后在 normalize 阶段过滤广告
+	onlineRes := req("GET", session["url"], "", false)
+	if onlineRes.Code != 200 {
+		t.Fatalf("online status %d: %s", onlineRes.Code, onlineRes.Body.String())
+	}
+	onlineBody, _ := url.QueryUnescape(onlineRes.Body.String())
+	if strings.Contains(onlineBody, "adjump/ad.ts") {
+		t.Fatalf("online fetch did not filter ad: %s", onlineBody)
+	}
+	if !strings.Contains(onlineBody, "seg1.ts") || !strings.Contains(onlineBody, "seg2.ts") {
+		t.Fatalf("online fetch dropped movie segments: %s", onlineBody)
+	}
+
+	// 2. 收藏下载：入库落盘前即过滤，且不请求广告分片
+	mu.Lock()
+	requested = nil
+	mu.Unlock()
+
+	src := source{Key: "test", Name: "Test", URL: origin.URL + "/catalog"}
+	b, _ := json.Marshal(map[string]any{"source": src, "vodId": "1", "title": "test"})
+	if w := req("POST", "/api/vod/library", string(b), true); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	id := digest(src.URL + "\n1")[:32]
+	if err = s.catalog(context.Background(), id, 1, src, "1"); err != nil {
+		t.Fatal(err)
+	}
+	j := job{digest(id + "\n01")[:32], id, root, 1}
+	if err = s.download(context.Background(), j); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := filepath.Join(s.media, id, "g1", j.id)
+	archivedBytes, err := os.ReadFile(filepath.Join(dest, assetName(root)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	archived := string(archivedBytes)
+	if strings.Contains(archived, "adjump/ad.ts") {
+		t.Fatalf("archived manifest still contains ad: %s", archived)
+	}
+	if !strings.Contains(archived, "seg1.ts") || !strings.Contains(archived, "seg2.ts") {
+		t.Fatalf("archived manifest missing movie segments: %s", archived)
+	}
+	mu.Lock()
+	reqsCopy := append([]string(nil), requested...)
+	mu.Unlock()
+	for _, p := range reqsCopy {
+		if strings.Contains(p, "adjump") || strings.Contains(p, "ad.ts") {
+			t.Fatalf("worker downloaded ad segment %q (requests=%v)", p, reqsCopy)
+		}
+	}
+
+	// 3. 本地盘读取：serveMedia 读本地 m3u8 时不再二次调用 filterAds
+	if err = os.WriteFile(filepath.Join(dest, assetName(root)), []byte(playlistWithAd), 0600); err != nil {
+		t.Fatal(err)
+	}
+	localRes := req("GET", session["url"], "", false)
+	if localRes.Code != 200 {
+		t.Fatalf("local read status %d: %s", localRes.Code, localRes.Body.String())
+	}
+	localBody, _ := url.QueryUnescape(localRes.Body.String())
+	if !strings.Contains(localBody, "adjump/ad.ts") {
+		t.Fatalf("serveMedia unexpectedly filtered local manifest: %s", localBody)
 	}
 }

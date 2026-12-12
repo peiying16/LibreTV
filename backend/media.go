@@ -146,7 +146,7 @@ func (s *service) serveMedia(w http.ResponseWriter, r *http.Request) {
 					http.Error(w, "invalid playlist", 502)
 					return
 				}
-				out, e := rewrite(filterAds(string(b)), func(child string) (string, error) {
+				out, e := rewrite(string(b), func(child string) (string, error) {
 					if old != "" {
 						if !oldFile.MatchString(child) {
 							return "", errors.New("invalid archive name")
@@ -205,7 +205,7 @@ func (s *service) serveMedia(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "unsupported HLS manifest", 502)
 			return
 		}
-		out, e := rewrite(filterAds(normalized), func(c string) (string, error) { return s.link(root, c, "", exp), nil })
+		out, e := rewrite(normalized, func(c string) (string, error) { return s.link(root, c, "", exp), nil })
 		if e != nil {
 			http.Error(w, "invalid manifest", 502)
 			return

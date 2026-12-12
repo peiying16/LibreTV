@@ -117,7 +117,7 @@ func normalize(text, base string) (string, error) {
 		}
 		out = append(out, line)
 	}
-	return strings.Join(out, "\n"), nil
+	return filterAds(strings.Join(out, "\n")), nil
 }
 func (s *service) asset(ctx context.Context, raw, rng string) (*http.Response, error) {
 	if !strings.HasPrefix(raw, descriptor) {

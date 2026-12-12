@@ -106,12 +106,12 @@ describe('AirPlay cookie-free playback', () => {
     expect((await read(url)).status).toBe(503);
   });
 
-  it('keeps advertisement filtering for native playback', async () => {
+  it('passes through playlist without proxy-side advertisement filtering', async () => {
     const { url } = await (await mint(media, true, true)).json();
     reply('#EXTM3U\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\nad.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:4,\nmovie.ts\n#EXT-X-ENDLIST');
     const res = await read(url);
     const text = await res.text();
-    expect(text).not.toContain('ad.ts');
+    expect(decodeURIComponent(text)).toContain('ad.ts');
     expect(decodeURIComponent(text)).toContain('movie.ts');
   });
 });

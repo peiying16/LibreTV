@@ -1,4 +1,4 @@
-PYING_REV ?= 1
+PYING_REV ?= 2
 VERSION ?= $(shell node -p "require('./package.json').version")-pying.$(PYING_REV)
 IMAGE ?= registry.pying.ca/libretv:$(VERSION)
 PLATFORMS ?= linux/amd64,linux/arm64

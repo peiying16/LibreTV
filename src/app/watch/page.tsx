@@ -313,9 +313,9 @@ function WatchContent() {
             <button
               className="btn-ghost btn-sm"
               onClick={() => {
-                if (!currentUrl) return;
+                if (!stream.data) return;
                 enqueueDownload({
-                  url: currentUrl,
+                  url: stream.data,
                   // 多集才带集数后缀；单集影片（含电影）文件名就是纯标题
                   title: `${videoTitle}${episodes.length > 1 ? ` 第${currentIndex + 1}集` : ''}`,
                   format: 'MP4',
@@ -344,7 +344,7 @@ function WatchContent() {
                 <PlayerShell
                   url={stream.data}
                   title={videoTitle}
-                  adFilter={store.adFilter}
+                  adFilter={false}
                   autoplayNext={store.autoplayNext}
                   skipMark={skipMark}
                   autoSkipSegments={store.autoSkipSegments}
