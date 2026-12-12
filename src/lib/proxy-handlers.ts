@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server';
 import { guardRequest, jsonError } from '@/lib/api-guard';
 import { checkLiveUrlAllowed, isValidProxyUrl } from '@/lib/ssrf';
 import { fetchWithSafeRedirects } from '@/lib/fetch-utils';
-import { rewriteM3u8, LIVE_STREAM_BASE } from '@/lib/m3u8';
+import { rewriteM3u8, LIVE_STREAM_BASE, stripAdGroups } from '@/lib/m3u8';
+import { signedPlaybackUrl, verifyPlaybackToken } from '@/lib/playback-auth';
 
 /**
  * 代理目标地址的两种传入形式：
@@ -88,7 +89,8 @@ export function decodePathTarget(encodedUrl: string): string {
  */
 export async function handleProxyRequest(req: Request, targetUrl: string): Promise<Response> {
   const guarded = guardRequest(req);
-  if (guarded && !looksLikeImageUrl(targetUrl)) return guarded;
+  const playback = verifyPlaybackToken(new URL(req.url).searchParams.get('playback'), targetUrl);
+  if (guarded && !playback && !looksLikeImageUrl(targetUrl)) return guarded;
 
   if (!isValidProxyUrl(targetUrl)) {
     return new NextResponse('无效的 URL', { status: 400 });
@@ -113,8 +115,8 @@ export async function handleProxyRequest(req: Request, targetUrl: string): Promi
     try {
       const result = await fetchWithSafeRedirects(targetUrl, {
         headers,
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      });
+        signal: playback ? req.signal : AbortSignal.timeout(TIMEOUT_MS),
+      }, playback ? { headerTimeoutMs: TIMEOUT_MS } : undefined);
       response = result.res;
       finalUrl = result.finalUrl;
       lastError = null;
@@ -146,7 +148,15 @@ export async function handleProxyRequest(req: Request, targetUrl: string): Promi
   // m3u8 文本：重写为代理地址（以重定向后的最终 URL 为 base 解析相对地址）
   if (isM3u8) {
     const text = await response.text();
-    return new NextResponse(rewriteM3u8(text, finalUrl), {
+    const content = playback?.adFilter ? stripAdGroups(text) : text;
+    const rewritten = rewriteM3u8(
+      content,
+      finalUrl,
+      0,
+      undefined,
+      playback ? (url) => signedPlaybackUrl(url, playback) : undefined
+    );
+    return new NextResponse(rewritten, {
       status: response.status,
       headers: {
         'Content-Type': 'application/vnd.apple.mpegurl',
@@ -166,7 +176,8 @@ export async function handleProxyRequest(req: Request, targetUrl: string): Promi
   // 图片基本不变：长缓存交给浏览器与边缘 CDN（分片 / key 仍保守 1 小时）
   outHeaders.set(
     'Cache-Control',
-    contentType.startsWith('image/') ? 'public, max-age=2592000' : 'public, max-age=3600'
+    playback ? 'private, no-store' :
+      contentType.startsWith('image/') ? 'public, max-age=2592000' : 'public, max-age=3600'
   );
   outHeaders.set('Access-Control-Allow-Origin', '*');
 

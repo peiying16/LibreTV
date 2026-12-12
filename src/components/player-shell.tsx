@@ -16,6 +16,13 @@ import { loadCacheSettings } from '@/lib/video-cache';
 import { formatTime } from '@/lib/utils';
 import { prefersTouchPointer } from '@/lib/touch-pointer';
 import {
+  isLibraryDirectFile,
+  startNativeAirPlayPlayback,
+  supportsNativeAirPlay,
+  usesNativeAppleControls,
+} from '@/lib/native-hls';
+import { NativePlayerShell } from './native-player-shell';
+import {
   findActiveSegment,
   findCrossedEnding,
   resolveSegments,
@@ -56,7 +63,7 @@ export interface PlayerSkipApi {
   isPaused(): boolean;
 }
 
-interface PlayerShellProps {
+export interface PlayerShellProps {
   url: string;
   title: string;
   adFilter: boolean;
@@ -111,7 +118,17 @@ interface PlayerShellProps {
   hasNextEpisode?: boolean;
 }
 
-export function PlayerShell({
+/** Apple 手机和平板使用系统视频控件，避免网页播放器抢占投屏交接与触摸事件。 */
+export function PlayerShell(props: PlayerShellProps) {
+  const [nativeControls, setNativeControls] = useState<boolean | null>(null);
+  useEffect(() => {
+    setNativeControls(usesNativeAppleControls(document.createElement('video'), navigator));
+  }, []);
+  if (nativeControls === null) return <div className="w-full h-full bg-black" />;
+  return nativeControls ? <NativePlayerShell {...props} /> : <ArtPlayerShell {...props} />;
+}
+
+function ArtPlayerShell({
   url,
   title,
   adFilter,
@@ -142,6 +159,8 @@ export function PlayerShell({
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const artRef = useRef<any>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const nativePlaybackRef = useRef(false);
+  const mediaLoadRef = useRef<AbortController | null>(null);
   const volumeBoostRef = useRef<VolumeBoostHandle | null>(null);
   const [error, setError] = useState('');
   const [hint, setHint] = useState('');
@@ -239,7 +258,7 @@ export function PlayerShell({
   // 当前集预取（episodeKey 缺省 = 关闭，见 ensure 内部 settings.enabled 判断）
   const ensurePrefetch = (mediaUrl: string, currentTime: number, horizonSeconds?: number) => {
     const p = propsRef.current;
-    if (!p.episodeKey) return;
+    if (!p.episodeKey || nativePlaybackRef.current) return;
     getVideoPrefetcher().ensure({
       m3u8Url: mediaUrl,
       currentTime,
@@ -362,12 +381,12 @@ export function PlayerShell({
     /\.(mp4|m4v|mov|webm|ogv|ogg)(?:[?#]|$)/i.test(url.split(/[?#]/, 1)[0]);
 
   /** 进度恢复监听：HLS 与原生直链共用，重建链路时只挂一份 */
-  const attachRestoreListeners = (video: HTMLVideoElement, mediaUrl: string): (() => void) => {
+  const attachRestoreListeners = (video: HTMLVideoElement, mediaUrl: string, signal?: AbortSignal): (() => void) => {
     restoreCleanupRef.current?.();
     restoreCleanupRef.current = null;
     let restoreInFlight = false;
     const restoreAndStart = async () => {
-      if (restoredRef.current || restoreInFlight) return;
+      if (signal?.aborted || restoredRef.current || restoreInFlight) return;
 
       // MANIFEST_PARSED 早于 loadedmetadata 的 HLS 源很常见；没有有效时长时
       // 先不消费 restoredRef，等 loadedmetadata/durationchange 后再重试。
@@ -379,6 +398,7 @@ export function PlayerShell({
         // 同集重建（广告过滤开关）时用当前播放头，不用 DB/URL 里的旧位置
         const override = restoreOverrideRef.current;
         const saved = override ?? (await propsRef.current.getRestorePosition?.()) ?? 0;
+        if (signal?.aborted) return;
         if (override !== null) restoreOverrideRef.current = null;
         const currentDuration = artRef.current?.duration || video.duration || duration;
         let prefetchAnchor = video.currentTime;
@@ -417,15 +437,24 @@ export function PlayerShell({
   const setupHls = (video: HTMLVideoElement, mediaUrl: string, allowProxyFallback: boolean) => {
     restoreCleanupRef.current?.();
     restoreCleanupRef.current = null;
+    mediaLoadRef.current?.abort();
+    const load = new AbortController();
+    mediaLoadRef.current = load;
     hlsRef.current?.destroy();
     hlsRef.current = null;
     currentMediaUrlRef.current = mediaUrl;
-    const triggerRestore = attachRestoreListeners(video, mediaUrl);
+    nativePlaybackRef.current = supportsNativeAirPlay(video) || isLibraryDirectFile(mediaUrl);
+    const triggerRestore = attachRestoreListeners(video, mediaUrl, load.signal);
 
     if (isNativeMediaUrl(mediaUrl)) {
       video.src = mediaUrl;
       video.load();
       video.play().catch(() => {});
+      return;
+    }
+
+    if (nativePlaybackRef.current) {
+      startNativeAirPlayPlayback(video, mediaUrl, propsRef.current.adFilter, load.signal, setError);
       return;
     }
 
@@ -470,7 +499,7 @@ export function PlayerShell({
           // （同源 cookie 鉴权，规避 CORS/防盗链/分片被拒）
           if (
             allowProxyFallback &&
-            !mediaUrl.startsWith('/api/proxy') &&
+            !mediaUrl.startsWith('/api/') &&
             (decision.attempt >= 2 || data.details === 'manifestLoadError')
           ) {
             showHint('直连失败，改用代理重试...');
@@ -703,6 +732,9 @@ export function PlayerShell({
     };
     art.on('video:loadedmetadata', reportVideoHeight);
     art.on('video:canplay', reportVideoHeight);
+    art.on('video:canplay', () => {
+      if (nativePlaybackRef.current) mediaHealthyRef.current = true;
+    });
     // resize 不在 ArtPlayer 的视频事件转发表里，直接挂原生事件
     art.video?.addEventListener('resize', reportVideoHeight);
 
@@ -1001,6 +1033,7 @@ export function PlayerShell({
       restoreCleanupRef.current?.();
       restoreCleanupRef.current = null;
       Artplayer.CONTROL_HIDE_TIME = ART_DEFAULT_CONTROL_HIDE_MS;
+      mediaLoadRef.current?.abort();
       hlsRef.current?.destroy();
       hlsRef.current = null;
       recoveryRef.current?.dispose();
