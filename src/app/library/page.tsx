@@ -1,4 +1,5 @@
 'use client';
+import { useState } from 'react';
 import Link from 'next/link';
 import { useQueryClient } from '@tanstack/react-query';
 import { Header } from '@/components/header';
@@ -8,6 +9,7 @@ import { useLibrary, libraryRequest } from '@/lib/library-client';
 import { useToast } from '@/components/toast';
 export default function LibraryPage() {
   const { verified, checked, openLogin } = useAuth(), query = useLibrary(verified), client = useQueryClient(), { toast } = useToast();
+  const [redownloading, setRedownloading] = useState<Record<string, boolean>>({});
   return <><Header /><main className="max-w-6xl mx-auto p-4">
     <h1 className="text-xl font-semibold mb-2">全家收藏</h1>
     <p className="text-sm text-muted mb-6">收藏后后台下载全集并自动追更；取消收藏会删除 NAS 上的下载文件，正在播放的设备可继续观看。</p>
@@ -31,6 +33,24 @@ export default function LibraryPage() {
             try { await libraryRequest(`/items/${item.id}`, 'POST'); await client.invalidateQueries({ queryKey: ['library'] }); }
             catch (e) { toast(e instanceof Error ? e.message : '重试失败', 'error'); }
           }}>重试下载</button>}
+          <button
+            className="btn-ghost btn-sm min-h-11"
+            disabled={Boolean(redownloading[item.id])}
+            onClick={async () => {
+              setRedownloading(prev => ({ ...prev, [item.id]: true }));
+              try {
+                await libraryRequest(`/items/${item.id}`, 'POST', { redownload: true });
+                await client.invalidateQueries({ queryKey: ['library'] });
+                toast('已开始重新下载，旧文件已清理', 'success');
+              } catch (e) {
+                toast(e instanceof Error ? e.message : '重新下载失败', 'error');
+              } finally {
+                setRedownloading(prev => ({ ...prev, [item.id]: false }));
+              }
+            }}
+          >
+            {redownloading[item.id] ? '处理中…' : '重新下载'}
+          </button>
         </div>
       </article>;
     })}</div>

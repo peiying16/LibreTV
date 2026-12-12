@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -203,7 +205,27 @@ func (s *service) clean(id string, gen int) error {
 	}
 	return tx.Commit()
 }
+func jsonError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
 func (s *service) retry(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Redownload bool `json:"redownload"`
+	}
+	if r.Body != nil {
+		err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req)
+		if err != nil && !errors.Is(err, io.EOF) {
+			jsonError(w, http.StatusBadRequest, "invalid request")
+			return
+		}
+	}
+	if req.Redownload {
+		s.redownload(w, r)
+		return
+	}
 	_, e := s.db.Exec("update episodes set attempts=0,retry_at=0,status='queued' where item_id=? and status in ('error','paused')", r.PathValue("id"))
 	if e == nil {
 		_, e = s.db.Exec("update items set next_check=0 where id=? and favorite=1", r.PathValue("id"))
@@ -213,6 +235,54 @@ func (s *service) retry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonOut(w, map[string]bool{"success": true})
+}
+
+func (s *service) redownload(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !idPattern.MatchString(id) {
+		jsonError(w, http.StatusNotFound, "收藏项不存在")
+		return
+	}
+	s.jobs.Lock()
+	defer s.jobs.Unlock()
+	tx, e := s.db.Begin()
+	if e != nil {
+		jsonError(w, http.StatusServiceUnavailable, "library busy")
+		return
+	}
+	defer tx.Rollback()
+	var gen int
+	e = tx.QueryRow("select generation from items where id=? and favorite=1", id).Scan(&gen)
+	if errors.Is(e, sql.ErrNoRows) {
+		jsonError(w, http.StatusNotFound, "收藏项不存在")
+		return
+	}
+	if e != nil {
+		jsonError(w, http.StatusInternalServerError, "重新下载失败")
+		return
+	}
+	nextGen := gen + 1
+	if _, e = tx.Exec("update items set generation=?, cleanup_through=max(cleanup_through, ?), next_check=0, error=null, updated_at=? where id=? and favorite=1 and generation=?", nextGen, gen, now(), id, gen); e != nil {
+		jsonError(w, http.StatusInternalServerError, "重新下载失败")
+		return
+	}
+	if _, e = tx.Exec("update episodes set generation=?, status='queued', entry=null, error=null, attempts=0, retry_at=0, bytes=0, total=0, completed=0 where item_id=?", nextGen, id); e != nil {
+		jsonError(w, http.StatusInternalServerError, "重新下载失败")
+		return
+	}
+	if e = tx.Commit(); e != nil {
+		jsonError(w, http.StatusInternalServerError, "重新下载失败")
+		return
+	}
+	for key, cancel := range s.cancel {
+		if strings.HasPrefix(key, id+"/") {
+			cancel()
+		}
+	}
+	if e = s.clean(id, gen); e != nil {
+		log.Printf("redownload cleanup deferred item=%s gen=%d: %v", id, gen, e)
+	}
+	jsonOut(w, map[string]any{"success": true, "generation": nextGen})
 }
 func (s *service) catalog(ctx context.Context, id string, gen int, src source, vod string) error {
 	u, e := url.Parse(src.URL)

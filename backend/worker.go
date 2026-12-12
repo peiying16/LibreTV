@@ -84,7 +84,7 @@ func (s *service) worker(ctx context.Context) {
 		s.jobs.Lock()
 		for len(s.cancel) < slots {
 			var j job
-			e := s.db.QueryRow(`select e.id,e.item_id,e.url,e.generation from episodes e join items i on e.item_id=i.id where i.favorite=1 and e.generation=i.generation and status in ('queued','error','paused') and attempts<5 and retry_at<=? order by i.updated_at desc,ordinal limit 1`, now()).Scan(&j.id, &j.item, &j.root, &j.gen)
+			e := s.db.QueryRow(`select e.id,e.item_id,e.url,e.generation from episodes e join items i on e.item_id=i.id where i.favorite=1 and i.next_check>0 and e.generation=i.generation and status in ('queued','error','paused') and attempts<5 and retry_at<=? order by i.updated_at desc,ordinal limit 1`, now()).Scan(&j.id, &j.item, &j.root, &j.gen)
 			if e != nil {
 				break
 			}
