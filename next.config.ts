@@ -19,6 +19,15 @@ const nextConfig: NextConfig = {
   // 本地 next start 在 standalone 模式下不受支持，故按环境切换
   output: process.env.DOCKER_BUILD === '1' ? 'standalone' : undefined,
   reactStrictMode: true,
+  async rewrites() {
+    const backend = process.env.VOD_BACKEND_URL || (process.env.DOCKER_BUILD ? 'http://worker:8090' : 'http://127.0.0.1:8090');
+    return { beforeFiles: [
+      { source: '/api/vod/:path*', destination: backend + '/api/vod/:path*' },
+      { source: '/api/library', destination: backend + '/api/vod/library' },
+      { source: '/api/library/items/:id', destination: backend + '/api/vod/library/items/:id' },
+    ], afterFiles: [], fallback: [] };
+  },
+  serverExternalPackages: ['better-sqlite3'],
   env: { APP_VERSION: readAppVersion() },
   // 采集站/豆瓣等上游地址在运行时由用户配置，构建期无法枚举，关闭图片优化改用 <img>
   images: { unoptimized: true },

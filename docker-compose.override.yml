@@ -1,0 +1,19 @@
+services:
+  libretv:
+    volumes:
+      - library-data:/data
+
+  worker:
+    build: .
+    image: ${LIBRETV_IMAGE:-ghcr.io/librespark/libretv:latest}
+    command: ["libretv-vod"]
+    restart: unless-stopped
+    environment:
+      PASSWORD: ${PASSWORD:?请在 .env 中设置 PASSWORD}
+    volumes:
+      - library-data:/data
+      - library-media:/media
+
+volumes:
+  library-data:
+  library-media:
